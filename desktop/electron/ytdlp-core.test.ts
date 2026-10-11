@@ -6,11 +6,14 @@ import {
   formatSelector,
   humanSpeed,
   isGated,
+  isSupportedUrl,
   isYouTubeUrl,
   json3ToLines,
   json3ToText,
   linesWithTimestamps,
   parseProgressLine,
+  siteArgs,
+  siteOf,
 } from "./ytdlp-core.ts";
 
 describe("isYouTubeUrl", () => {
@@ -25,6 +28,38 @@ describe("isYouTubeUrl", () => {
     assert.equal(isYouTubeUrl("https://vimeo.com/123"), false);
     assert.equal(isYouTubeUrl("not a url"), false);
     assert.equal(isYouTubeUrl(""), false);
+  });
+});
+
+describe("siteOf", () => {
+  it("recognises Facebook links", () => {
+    assert.equal(siteOf("https://www.facebook.com/reel/1439268481470581"), "facebook");
+    assert.equal(siteOf("https://m.facebook.com/watch/?v=1439268481470581&_rdr"), "facebook");
+    assert.equal(siteOf("https://web.facebook.com/cnn/videos/10155529876156509/"), "facebook");
+    assert.equal(siteOf("https://fb.watch/abc123/"), "facebook");
+    assert.equal(isYouTubeUrl("https://www.facebook.com/reel/1"), false);
+    assert.equal(isSupportedUrl("https://www.facebook.com/reel/1"), true);
+  });
+  it("is not fooled by lookalike hosts", () => {
+    assert.equal(siteOf("https://notfacebook.com/reel/1"), null);
+    assert.equal(siteOf("https://facebook.com.evil.example/reel/1"), null);
+    assert.equal(isSupportedUrl("https://vimeo.com/123"), false);
+  });
+});
+
+describe("siteArgs", () => {
+  it("adds nothing for YouTube", () => {
+    assert.deepEqual(siteArgs("https://youtu.be/abc"), []);
+  });
+  it("strips Facebook's stats prefix and page suffix from titles", () => {
+    const [flag, field, pattern, replacement] = siteArgs("https://www.facebook.com/reel/1");
+    assert.equal(flag, "--replace-in-metadata");
+    assert.equal(field, "title");
+    // Same syntax in Python's re and JS for this pattern.
+    const clean = (t: string) => t.replace(new RegExp(pattern), replacement.replace("\\1", "$1"));
+    assert.equal(clean("179K views · 4.1K reactions | Real title | Some Page"), "Real title");
+    assert.equal(clean("9 views · 1 reactions | A | B | Some Page"), "A | B");
+    assert.equal(clean("Plain title | with a pipe"), "Plain title | with a pipe");
   });
 });
 
@@ -111,6 +146,10 @@ describe("isGated / explain", () => {
     assert.match(explain("This video is DRM protected"), /DRM/);
     assert.match(explain("HTTP Error 403: Forbidden"), /Update yt-dlp/);
     assert.match(explain("Sign in to confirm you're not a bot"), /cookies/i);
+    assert.equal(
+      explain("[facebook] 1: This video is only available for registered users. Use --cookies-from-browser or --cookies for the authentication."),
+      "[facebook] 1: This video is only available for registered users — this video needs a signed-in session. Set a cookies source in Settings.",
+    );
     assert.equal(explain("plain"), "plain");
   });
 });

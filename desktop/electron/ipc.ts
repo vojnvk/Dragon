@@ -4,11 +4,11 @@ import type { DownloadRequest, Progress, Settings } from "../shared/api";
 import { getSettings, setSettings } from "./settings";
 import { updateYtdlp, ytdlpStatus } from "./update";
 import { cancelDownload, fetchInfo, fetchTranscript, saveThumbnail, startDownload } from "./ytdlp";
-import { isYouTubeUrl } from "./ytdlp-core";
+import { isSupportedUrl } from "./ytdlp-core";
 
-function requireYouTube(url: unknown): string {
+function requireSupported(url: unknown): string {
   const value = typeof url === "string" ? url.trim() : "";
-  if (!isYouTubeUrl(value)) throw new Error("That doesn't look like a YouTube link.");
+  if (!isSupportedUrl(value)) throw new Error("That doesn't look like a YouTube or Facebook link.");
   return value;
 }
 
@@ -39,13 +39,13 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle("window:isMaximized", (e) => target(e)?.isMaximized() ?? false);
 
   // -- yt-dlp ------------------------------------------------------------------
-  ipcMain.handle("info", (_e, url: unknown) => fetchInfo(requireYouTube(url)));
+  ipcMain.handle("info", (_e, url: unknown) => fetchInfo(requireSupported(url)));
 
   ipcMain.handle("download:start", async (e, raw: DownloadRequest) => {
     const win = target(e);
     if (!win) throw new Error("No window.");
     const req: DownloadRequest = {
-      url: requireYouTube(raw?.url),
+      url: requireSupported(raw?.url),
       quality: typeof raw?.quality === "string" ? raw.quality : "best",
       title: typeof raw?.title === "string" ? raw.title : "",
     };
@@ -85,7 +85,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle("transcript", (_e, url: unknown, lang: unknown) => {
     // The language goes into a yt-dlp argument; keep it to a BCP 47-ish tag.
     const code = typeof lang === "string" && /^[a-zA-Z0-9-]{2,20}$/.test(lang) ? lang : "en";
-    return fetchTranscript(requireYouTube(url), code);
+    return fetchTranscript(requireSupported(url), code);
   });
 
   ipcMain.handle("thumb:save", (_e, src: unknown, title: unknown) =>

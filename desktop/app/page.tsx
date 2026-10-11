@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DownloadResult, Progress, Settings, Transcript, VideoInfo } from "@/shared/api";
-import { isYouTubeUrl } from "@/shared/youtube";
+import { SITE_NAMES, isSupportedUrl, siteOf } from "@/shared/sites";
 import { dragon, useInElectron, usePlatform } from "./lib/dragon";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { TranscriptDialog } from "./components/TranscriptDialog";
@@ -102,7 +102,7 @@ export default function Home() {
     // Paste a link anywhere in the window and it is looked up straight away.
     const onPaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData("text") ?? "";
-      if (!isYouTubeUrl(text)) return;
+      if (!isSupportedUrl(text)) return;
       e.preventDefault();
       setUrl(text.trim());
       void lookup(text);
@@ -195,7 +195,7 @@ export default function Home() {
         <div className="space-y-1.5">
           <h1 className="text-3xl font-semibold tracking-tight sm:text-[2.25rem]">Dragon</h1>
           <p className="text-sm text-muted">
-            Paste a YouTube link — anywhere in the window. Best quality video, thumbnail, and title.
+            Paste a YouTube or Facebook link — anywhere in the window. Best quality video, thumbnail, and title.
           </p>
         </div>
         <button
@@ -221,7 +221,7 @@ export default function Home() {
           type="url"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="https://www.youtube.com/watch?v=…"
+          placeholder="YouTube or Facebook link"
           required
           autoFocus
           spellCheck={false}
@@ -283,7 +283,7 @@ export default function Home() {
                   onClick={() => dragon().shell.openExternal(info.webpageUrl)}
                   className="inline-flex items-center gap-1 text-muted transition-colors hover:text-foreground"
                 >
-                  <span aria-hidden>·</span> Open on YouTube <ExternalIcon width={12} height={12} />
+                  <span aria-hidden>·</span> Open on {SITE_NAMES[siteOf(info.webpageUrl) ?? "youtube"]} <ExternalIcon width={12} height={12} />
                 </button>
               </p>
             </div>

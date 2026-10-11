@@ -3,12 +3,28 @@
  * touches the filesystem or spawns anything, so it is unit tested directly.
  */
 
-export { isYouTubeUrl } from "../shared/youtube.ts";
+import { siteOf } from "../shared/sites.ts";
+
+export { isSupportedUrl, isYouTubeUrl, siteOf } from "../shared/sites.ts";
 
 export const CORE_ARGS = ["--no-playlist", "--no-warnings", "--ignore-config", "--no-cache-dir"];
 
 export const PROGRESS_TEMPLATE =
   "download:PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s";
+
+/**
+ * Per-site extras. Facebook titles a reel "179K views · 4.1K reactions | Real
+ * title | Page name"; keep the middle so the card and the filename read well.
+ */
+export function siteArgs(url: string): string[] {
+  if (siteOf(url) !== "facebook") return [];
+  return [
+    "--replace-in-metadata",
+    "title",
+    String.raw`^[^|]*\b(?:views|reactions)\b[^|]*\| (.*?)(?: \| [^|]*)?$`,
+    String.raw`\1`,
+  ];
+}
 
 /** yt-dlp errors are noisy; surface the first meaningful line. */
 export function cleanError(stderr: string): string {
@@ -90,6 +106,11 @@ export function explain(message: string): string {
   }
   if (/Sign in to confirm/i.test(message)) {
     return `${message} — YouTube wants a signed-in session. Set a cookies source in Settings.`;
+  }
+  // yt-dlp's own login hint names its CLI flags, which mean nothing here.
+  if (/--cookies|registered users/i.test(message)) {
+    const short = message.replace(/[.:]?\s*Use --cookies.*$/, "");
+    return `${short} — this video needs a signed-in session. Set a cookies source in Settings.`;
   }
   if (/403|Forbidden|PO Token/i.test(message)) {
     return `${message} — a stale yt-dlp is the usual cause. Update yt-dlp in Settings and try again.`;

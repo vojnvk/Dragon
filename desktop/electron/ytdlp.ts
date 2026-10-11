@@ -17,6 +17,8 @@ import {
   json3ToLines,
   linesWithTimestamps,
   parseProgressLine,
+  siteArgs,
+  siteOf,
 } from "./ytdlp-core";
 
 export class YtdlpMissingError extends Error {
@@ -110,8 +112,12 @@ function listCaptions(subs: RawSubs | undefined, auto: RawSubs | undefined, lang
 // candidate has to be probed before it is offered to the user.
 const THUMB_LADDER = ["maxresdefault", "sddefault", "hq720", "hqdefault", "mqdefault", "default"];
 
-async function bestThumbnail(id: string, info: { thumbnails?: RawThumb[]; thumbnail?: string }) {
-  for (const name of THUMB_LADDER) {
+async function bestThumbnail(
+  id: string,
+  info: { thumbnails?: RawThumb[]; thumbnail?: string },
+  youtube: boolean,
+) {
+  for (const name of youtube ? THUMB_LADDER : []) {
     const candidate = `https://i.ytimg.com/vi/${id}/${name}.jpg`;
     const res = await fetch(candidate, { method: "HEAD" }).catch(() => null);
     if (res?.ok) return candidate;
@@ -123,7 +129,8 @@ async function bestThumbnail(id: string, info: { thumbnails?: RawThumb[]; thumbn
 }
 
 export async function fetchInfo(url: string): Promise<VideoInfo> {
-  const json = await run([...baseArgs(), "--dump-single-json", url]);
+  const youtube = siteOf(url) === "youtube";
+  const json = await run([...baseArgs(), ...siteArgs(url), "--dump-single-json", url]);
   const info = JSON.parse(json) as {
     id: string;
     title: string;
@@ -159,14 +166,16 @@ export async function fetchInfo(url: string): Promise<VideoInfo> {
     uploadDate: info.upload_date
       ? `${info.upload_date.slice(0, 4)}-${info.upload_date.slice(4, 6)}-${info.upload_date.slice(6, 8)}`
       : null,
-    webpageUrl: info.webpage_url ?? url,
-    thumbnail: await bestThumbnail(info.id, info),
+    // Facebook reports its mobile redirect target; the pasted link is the nicer one.
+    webpageUrl: youtube ? (info.webpage_url ?? url) : url,
+    thumbnail: await bestThumbnail(info.id, info, youtube),
     qualities: [
       { value: "best", label: heights[0] ? `Best available (${heights[0]}p)` : "Best available" },
       ...heights.map((h) => ({ value: String(h), label: `${h}p` })),
       { value: "audio", label: "Audio only (m4a)" },
     ],
-    captions: listCaptions(info.subtitles, info.automatic_captions, info.language),
+    // The transcript reader only understands YouTube's json3 captions.
+    captions: youtube ? listCaptions(info.subtitles, info.automatic_captions, info.language) : [],
   };
 }
 
@@ -228,6 +237,7 @@ async function runAttempt(
   const { format, audioOnly } = formatSelector(req.quality);
   const args = [
     ...baseArgs(),
+    ...siteArgs(req.url),
     ...extra,
     "-f",
     format,
@@ -342,7 +352,9 @@ export async function startDownload(
     await mkdir(state.dir, { recursive: true });
     let lastError = "";
 
-    for (const attempt of ATTEMPTS) {
+    // The fallback client is a YouTube thing; other sites get the one attempt.
+    const attempts = siteOf(req.url) === "youtube" ? ATTEMPTS : ATTEMPTS.slice(0, 1);
+    for (const attempt of attempts) {
       onProgress({ id, status: "downloading", percent: 0, speed: null, eta: null });
       const { ok, stderr } = await runAttempt(state, req, attempt.extra, onProgress);
 
@@ -433,11 +445,13 @@ export async function fetchTranscript(url: string, lang: string): Promise<Transc
 // Thumbnail
 
 const THUMB_HOSTS = new Set(["i.ytimg.com", "img.youtube.com", "i9.ytimg.com", "yt3.ggpht.com"]);
+// Facebook serves thumbnails from per-region hosts like scontent-prg1-1.xx.fbcdn.net.
+const isThumbHost = (host: string) => THUMB_HOSTS.has(host) || host.endsWith(".fbcdn.net");
 
 export async function saveThumbnail(src: string, title: string): Promise<string> {
   const target = new URL(src);
-  if (target.protocol !== "https:" || !THUMB_HOSTS.has(target.hostname)) {
-    throw new Error("Only YouTube thumbnails can be saved.");
+  if (target.protocol !== "https:" || !isThumbHost(target.hostname)) {
+    throw new Error("Only YouTube and Facebook thumbnails can be saved.");
   }
   const res = await fetch(target);
   if (!res.ok) throw new Error("Could not fetch that thumbnail.");

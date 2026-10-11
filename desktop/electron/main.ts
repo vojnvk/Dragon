@@ -19,7 +19,7 @@ const CSP = [
   // The Next.js export boots from inline scripts and Tailwind injects styles.
   "script-src 'self' 'unsafe-inline'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://*.ggpht.com",
+  "img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://*.ggpht.com https://*.fbcdn.net",
   "font-src 'self'",
   "connect-src 'self'",
   "object-src 'none'",

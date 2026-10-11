@@ -15,7 +15,7 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: "Dragon",
-  description: "Paste a YouTube link. Highest quality video, thumbnail, and title.",
+  description: "Paste a YouTube or Facebook link. Highest quality video, thumbnail, and title.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

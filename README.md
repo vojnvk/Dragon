@@ -1,6 +1,6 @@
 # Dragon
 
-YouTube downloader for Windows and macOS. Paste a link, pick a quality, get an
+YouTube and Facebook downloader for Windows and macOS. Paste a link, pick a quality, get an
 mp4 (or m4a for audio only). It also saves the thumbnail and the transcript:
 subtitles or auto-captions as a .txt, with or without timestamps. yt-dlp and
 ffmpeg are bundled, so there's nothing to install.
