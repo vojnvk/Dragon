@@ -42,6 +42,7 @@ electron/ipc.ts         ipcMain handlers
 electron/preload.ts     contextBridge
 electron/ytdlp.ts       spawn yt-dlp, parse progress, cancel, fallback client
 electron/ytdlp-core.ts  pure helpers, unit tested
+electron/ai33.ts        speech-to-text for videos without captions
 electron/paths.ts       binary lookup: userData/bin, then resources/bin, then ./bin
 electron/settings.ts    userData/settings.json
 electron/update.ts      in-app yt-dlp update
@@ -60,3 +61,7 @@ scripts/                yt-dlp fetch, esbuild
 - An in-app yt-dlp update goes to `userData/bin` and wins over the bundled
   copy. The app bundle is read-only on macOS, so that's the only place it can
   go.
+- Transcripts come from captions when a video has them (json3 on YouTube, SRT
+  on Facebook). Otherwise the audio alone is downloaded and sent to AI33, whose
+  word timings are regrouped into one line per sentence. The API key lives in
+  `settings.json` and is only ever sent to `api.ai33.pro`.

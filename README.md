@@ -5,6 +5,11 @@ mp4 (or m4a for audio only). It also saves the thumbnail and the transcript:
 subtitles or auto-captions as a .txt, with or without timestamps. yt-dlp and
 ffmpeg are bundled, so there's nothing to install.
 
+A video with no captions, which is most of Facebook, can still get a
+transcript from its audio. That part runs on [AI33](https://ai33.pro)
+speech-to-text and needs your own API key: Settings > Speech to text. It costs
+about 150 AI33 credits per minute of video; everything else is free.
+
 ![screenshot](docs/screenshot.png)
 
 ## Download

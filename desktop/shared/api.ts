@@ -6,7 +6,7 @@
 
 export type Quality = { value: string; label: string };
 
-/** A subtitle track; `auto` marks YouTube's machine-generated captions. */
+/** A subtitle track; `auto` marks machine-generated captions. */
 export type Caption = { lang: string; label: string; auto: boolean };
 
 export type VideoInfo = {
@@ -21,6 +21,8 @@ export type VideoInfo = {
   thumbnail: string;
   qualities: Quality[];
   captions: Caption[];
+  /** Roughly what AI33 charges to transcribe the audio; null when the length is unknown. */
+  speechCredits: number | null;
 };
 
 export type Transcript = {
@@ -29,7 +31,12 @@ export type Transcript = {
   text: string;
   /** Same lines prefixed with "[m:ss] ". */
   timed: string;
+  /** Speech-to-text only: credits left on the AI33 account afterwards. */
+  creditsLeft?: number | null;
 };
+
+/** Where a speech-to-text job is: fetching the audio, sending it, waiting for AI33. */
+export type SpeechStage = "audio" | "uploading" | "transcribing";
 
 export type DownloadStatus = "downloading" | "merging" | "done" | "error" | "cancelled";
 
@@ -69,6 +76,8 @@ export type Settings = {
   downloadDir: string;
   cookiesFromBrowser: CookiesFromBrowser;
   cookiesFile: string;
+  /** For speech-to-text on videos without captions; empty when unused. */
+  ai33ApiKey: string;
 };
 
 export type Platform = "win32" | "darwin" | "linux";
@@ -107,6 +116,14 @@ export type DragonApi = {
 
   /** Save the transcript as plain text into the download folder. */
   transcript(url: string, lang: string): Promise<Transcript>;
+
+  /** The same from the audio, for videos without captions. Spends AI33 credits. */
+  speech: {
+    transcribe(url: string): Promise<Transcript>;
+    onStage(cb: (stage: SpeechStage) => void): () => void;
+    /** Credits left on the saved AI33 key; rejects when AI33 refuses it. */
+    credits(): Promise<number>;
+  };
 
   shell: {
     showItemInFolder(filePath: string): void;

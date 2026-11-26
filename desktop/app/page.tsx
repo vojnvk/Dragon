@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DownloadResult, Progress, Settings, Transcript, VideoInfo } from "@/shared/api";
+import type { DownloadResult, Progress, Settings, SpeechStage, Transcript, VideoInfo } from "@/shared/api";
 import { SITE_NAMES, isSupportedUrl, siteOf } from "@/shared/sites";
 import { dragon, useInElectron, usePlatform } from "./lib/dragon";
 import { SettingsSheet } from "./components/SettingsSheet";
@@ -21,6 +21,15 @@ import {
 } from "./components/icons";
 
 type Job = { progress: Progress | null; result: DownloadResult | null };
+
+/** The entry in the transcript list that is not a caption track: AI33 speech-to-text. */
+const SPEECH = "speech-to-text";
+
+const STAGE_LABELS: Record<SpeechStage, string> = {
+  audio: "Getting audio",
+  uploading: "Uploading",
+  transcribing: "Transcribing",
+};
 
 function humanSize(bytes: number | null): string {
   if (!bytes) return "";
@@ -57,6 +66,9 @@ export default function Home() {
     result: Transcript | null;
     open: boolean;
   }>({ busy: false, result: null, open: false });
+  const [stage, setStage] = useState<SpeechStage | null>(null);
+  // Kept with the key it was read for, so a new key never shows the old balance.
+  const [balance, setBalance] = useState<{ key: string; credits: number | null; error: string | null } | null>(null);
   const [settings, setSettings] = useState<Settings | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const platform = usePlatform();
@@ -80,7 +92,7 @@ export default function Home() {
       if (seq !== lookupSeq.current) return;
       setInfo(data);
       setQuality("best");
-      setCaptionLang(data.captions[0]?.lang ?? "");
+      setCaptionLang(data.captions[0]?.lang ?? SPEECH);
     } catch (e) {
       if (seq !== lookupSeq.current) return;
       setError(e instanceof Error ? e.message : "Something went wrong.");
@@ -98,6 +110,7 @@ export default function Home() {
     const offProgress = api.download.onProgress((p) =>
       setJob((prev) => (prev ? { ...prev, progress: p } : prev)),
     );
+    const offStage = api.speech.onStage(setStage);
 
     // Paste a link anywhere in the window and it is looked up straight away.
     const onPaste = (e: ClipboardEvent) => {
@@ -118,6 +131,7 @@ export default function Home() {
     window.addEventListener("keydown", onKey);
     return () => {
       offProgress();
+      offStage();
       document.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
     };
@@ -152,14 +166,42 @@ export default function Home() {
     }
   }
 
+  const apiKey = settings?.ai33ApiKey ?? "";
+  const speech = captionLang === SPEECH;
+
+  // What the AI33 account can afford, to show beside the estimate.
+  useEffect(() => {
+    if (!info || !speech || !apiKey) return;
+    let stale = false;
+    dragon()
+      .speech.credits()
+      .then(
+        (credits) => !stale && setBalance({ key: apiKey, credits, error: null }),
+        (e) =>
+          !stale &&
+          setBalance({ key: apiKey, credits: null, error: e instanceof Error ? e.message : "Could not reach AI33." }),
+      );
+    return () => {
+      stale = true;
+    };
+  }, [info, speech, apiKey]);
+
   async function saveTranscript() {
     if (!info || !captionLang) return;
+    // Speech-to-text can take minutes; the video on screen may have changed by then.
+    const seq = lookupSeq.current;
     setError(null);
+    setStage(null);
     setTranscript({ busy: true, result: null, open: false });
     try {
-      const result = await dragon().transcript(info.webpageUrl, captionLang);
+      const result = speech
+        ? await dragon().speech.transcribe(info.webpageUrl)
+        : await dragon().transcript(info.webpageUrl, captionLang);
+      if (seq !== lookupSeq.current) return;
       setTranscript({ busy: false, result, open: false });
+      if (typeof result.creditsLeft === "number") setBalance({ key: apiKey, credits: result.creditsLeft, error: null });
     } catch (e) {
+      if (seq !== lookupSeq.current) return;
       setTranscript({ busy: false, result: null, open: false });
       setError(e instanceof Error ? e.message : "Could not fetch the transcript.");
     }
@@ -176,6 +218,9 @@ export default function Home() {
   const result = job?.result ?? null;
   const busy = Boolean(job && !result);
   const merging = progress?.status === "merging";
+  const account = balance && balance.key === apiKey ? balance : null;
+  const short =
+    account?.credits != null && info?.speechCredits != null && account.credits < info.speechCredits;
 
   if (inElectron === false) {
     return (
@@ -324,23 +369,28 @@ export default function Home() {
               </button>
             </div>
 
-            {/* Transcript: subtitles or auto-captions flattened to a .txt */}
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
-              {info.captions.length > 0 ? (
-                <>
-                  <select
-                    value={captionLang}
-                    onChange={(e) => setCaptionLang(e.target.value)}
-                    disabled={transcript.busy}
-                    aria-label="Transcript language"
-                    className="field h-9 text-xs sm:w-auto sm:min-w-[11rem]"
-                  >
-                    {info.captions.map((c) => (
-                      <option key={c.lang} value={c.lang}>
-                        {c.label}
-                      </option>
-                    ))}
-                  </select>
+            {/* Transcript: subtitles or auto-captions flattened to a .txt, or the audio put through speech-to-text */}
+            <div className="space-y-2">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+                <select
+                  value={captionLang}
+                  onChange={(e) => setCaptionLang(e.target.value)}
+                  disabled={transcript.busy}
+                  aria-label="Transcript source"
+                  className="field h-9 text-xs sm:w-auto sm:min-w-[11rem]"
+                >
+                  {info.captions.map((c) => (
+                    <option key={c.lang} value={c.lang}>
+                      {c.label}
+                    </option>
+                  ))}
+                  <option value={SPEECH}>Speech to text (AI33)</option>
+                </select>
+                {speech && !apiKey ? (
+                  <button type="button" onClick={() => setSettingsOpen(true)} className="btn-secondary h-9">
+                    <SettingsIcon width={14} height={14} /> Add API key
+                  </button>
+                ) : (
                   <button
                     type="button"
                     onClick={saveTranscript}
@@ -348,11 +398,25 @@ export default function Home() {
                     className="btn-secondary h-9"
                   >
                     {transcript.busy ? <Spinner /> : <TextIcon />}
-                    {transcript.busy ? "Fetching" : "Transcript"}
+                    {transcript.busy ? (speech && stage ? STAGE_LABELS[stage] : "Fetching") : "Transcript"}
                   </button>
-                </>
-              ) : (
-                <p className="text-xs text-muted">No subtitles or captions for this video.</p>
+                )}
+              </div>
+              {speech && (
+                <p className={`text-xs leading-relaxed ${short || account?.error ? "text-warning" : "text-muted"}`}>
+                  {info.captions.length === 0 && "This video has no captions. "}
+                  {!apiKey
+                    ? "AI33 can transcribe the audio once its API key is in Settings."
+                    : account?.error ??
+                      [
+                        info.speechCredits != null
+                          ? `Transcribing the audio takes about ${info.speechCredits.toLocaleString()} AI33 credits`
+                          : "Transcribing the audio is paid for in AI33 credits",
+                        account?.credits != null ? `the account has ${account.credits.toLocaleString()}` : null,
+                      ]
+                        .filter(Boolean)
+                        .join("; ") + "."}
+                </p>
               )}
             </div>
 

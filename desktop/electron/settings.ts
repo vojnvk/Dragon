@@ -12,6 +12,7 @@ function defaults(): Settings {
     downloadDir: path.join(app.getPath("downloads"), "Dragon"),
     cookiesFromBrowser: "",
     cookiesFile: "",
+    ai33ApiKey: "",
   };
 }
 

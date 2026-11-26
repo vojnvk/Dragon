@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import type { CookiesFromBrowser, Platform, Settings, UpdateProgress, YtdlpStatus } from "@/shared/api";
 import { dragon } from "@/app/lib/dragon";
-import { FolderIcon, RefreshIcon, Spinner, XIcon } from "./icons";
+import { ExternalIcon, FolderIcon, RefreshIcon, Spinner, XIcon } from "./icons";
 
 type Props = {
   open: boolean;
@@ -30,6 +30,30 @@ export function SettingsSheet({ open, onClose, settings, onSettings, platform }:
   const [ytdlp, setYtdlp] = useState<YtdlpStatus | null>(null);
   const [updating, setUpdating] = useState<UpdateProgress | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [apiKey, setApiKey] = useState(settings.ai33ApiKey);
+  // Kept with the key it describes, so a new key never shows the old answer.
+  const [account, setAccount] = useState<{ key: string; ok: boolean; text: string } | null>(null);
+
+  // Asking for the balance doubles as the check that a pasted key works. It
+  // waits for a pause, or every keystroke of a typed key would be a request.
+  useEffect(() => {
+    const key = settings.ai33ApiKey;
+    if (!open || !key) return;
+    let stale = false;
+    const timer = setTimeout(() => {
+      dragon()
+        .speech.credits()
+        .then(
+          (credits) => !stale && setAccount({ key, ok: true, text: `${credits.toLocaleString()} credits left` }),
+          (e) =>
+            !stale && setAccount({ key, ok: false, text: e instanceof Error ? e.message : "Could not reach AI33." }),
+        );
+    }, 500);
+    return () => {
+      stale = true;
+      clearTimeout(timer);
+    };
+  }, [open, settings.ai33ApiKey]);
 
   useEffect(() => {
     if (!open) return;
@@ -68,6 +92,8 @@ export function SettingsSheet({ open, onClose, settings, onSettings, platform }:
   }
 
   if (!open) return null;
+
+  const checked = account?.key === settings.ai33ApiKey ? account : null;
 
   return (
     // Covers the content area but leaves the title bar draggable.
@@ -173,6 +199,42 @@ export function SettingsSheet({ open, onClose, settings, onSettings, platform }:
                   </button>
                 )}
               </div>
+            </div>
+          </section>
+
+          {/* Speech to text */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Speech to text</h3>
+            <p className="text-xs leading-relaxed text-muted">
+              A video without captions can still get a transcript: AI33 listens to the audio. It costs about
+              150 of your AI33 credits per minute of video.
+            </p>
+            <label className="block space-y-1.5">
+              <span className="text-xs text-muted">AI33 API key</span>
+              <input
+                type="password"
+                value={apiKey}
+                onChange={(e) => {
+                  setApiKey(e.target.value);
+                  void patch({ ai33ApiKey: e.target.value.trim() });
+                }}
+                placeholder="Paste your key"
+                autoComplete="off"
+                spellCheck={false}
+                className="field h-9 font-mono text-xs"
+              />
+            </label>
+            <div className="flex items-center justify-between gap-3 text-[11px]">
+              <p className={checked && !checked.ok ? "text-warning" : "text-muted"}>
+                {settings.ai33ApiKey ? (checked?.text ?? "Checking…") : "Stored on this computer only."}
+              </p>
+              <button
+                type="button"
+                onClick={() => dragon().shell.openExternal("https://ai33.pro")}
+                className="inline-flex shrink-0 items-center gap-1 text-muted transition-colors hover:text-foreground"
+              >
+                ai33.pro <ExternalIcon width={11} height={11} />
+              </button>
             </div>
           </section>
 

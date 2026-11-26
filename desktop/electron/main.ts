@@ -2,7 +2,7 @@ import { BrowserWindow, Menu, app, protocol, shell } from "electron";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { registerIpc } from "./ipc";
-import { cancelDownload } from "./ytdlp";
+import { killAll } from "./ytdlp";
 
 const isMac = process.platform === "darwin";
 const isDev = !app.isPackaged && Boolean(process.env.ELECTRON_RENDERER_URL);
@@ -166,7 +166,7 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   // Never leave a yt-dlp behind writing into the download folder.
-  app.on("before-quit", () => cancelDownload());
+  app.on("before-quit", () => killAll());
 
   app.on("window-all-closed", () => {
     if (!isMac) app.quit();

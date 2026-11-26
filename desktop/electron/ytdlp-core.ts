@@ -159,3 +159,107 @@ export function json3ToText(raw: string): string {
 export function linesWithTimestamps(lines: CaptionLine[]): string {
   return lines.map((l) => `[${formatDuration(l.start) || "0:00"}] ${l.text}`).join("\n");
 }
+
+/**
+ * SRT and WebVTT: blocks separated by a blank line, each with a
+ * "start --> end" row and the text under it. Facebook serves its captions as
+ * SRT, and so does AI33.
+ */
+export function cuesToLines(raw: string): CaptionLine[] {
+  const lines: CaptionLine[] = [];
+  for (const block of raw.replace(/^﻿/, "").split(/\r?\n[ \t]*\r?\n/)) {
+    const rows = block.split(/\r?\n/);
+    const at = rows.findIndex((r) => r.includes("-->"));
+    if (at === -1) continue;
+    const stamp = /(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})/.exec(rows[at]);
+    const text = rows
+      .slice(at + 1)
+      .join(" ")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!stamp || !text) continue;
+    const [, h, m, s, ms] = stamp;
+    lines.push({ start: Number(h ?? 0) * 3600 + Number(m) * 60 + Number(s) + Number(ms.padEnd(3, "0")) / 1000, text });
+  }
+  return lines;
+}
+
+type ScribeWord = { text?: string; start?: number; end?: number; type?: string };
+
+// A line this long is closed at the next comma, and at twice this regardless.
+const LONG_LINE = 240;
+// Silence long enough that whatever follows is a new thought.
+const PAUSE_SECONDS = 3;
+
+/**
+ * ElevenLabs Scribe output (what AI33's speech-to-text returns): every word
+ * with its own timing. Grouped here into one line per sentence, which reads
+ * far better than subtitle-sized fragments.
+ *
+ * A full stop only ends the line when the next word does not start in lower
+ * case, so "22. června 1941" and "tzv. druhá fronta" stay in one piece.
+ */
+export function scribeToLines(raw: string): CaptionLine[] {
+  const parsed = JSON.parse(raw) as { words?: ScribeWord[] } | { words?: ScribeWord[] }[];
+  const lines: CaptionLine[] = [];
+
+  for (const part of Array.isArray(parsed) ? parsed : [parsed]) {
+    const entries = part?.words ?? [];
+    // Spaces arrive as entries of their own, which is what keeps scripts
+    // written without them (Chinese, Japanese, Thai) intact.
+    const spaced = entries.some((w) => w.type === "spacing");
+    const words: { text: string; start?: number; end?: number; glue: string }[] = [];
+    let glue = "";
+    for (const entry of entries) {
+      const text = (entry.text ?? "").trim();
+      if (entry.type === "spacing" || !text) glue = " ";
+      // Anything else is an audio event such as "(laughter)".
+      else if ((entry.type ?? "word") === "word") {
+        words.push({ text, start: entry.start, end: entry.end, glue: spaced ? glue : " " });
+        glue = "";
+      }
+    }
+
+    let start = 0;
+    let line = "";
+    let lastEnd: number | null = null;
+    const close = () => {
+      if (line) lines.push({ start, text: line });
+      line = "";
+    };
+
+    words.forEach((word, i) => {
+      const at = word.start ?? lastEnd ?? 0;
+      if (line && lastEnd !== null && at - lastEnd > PAUSE_SECONDS) close();
+      if (!line) start = at;
+      line += line ? word.glue + word.text : word.text;
+      lastEnd = word.end ?? at;
+
+      const next = words[i + 1]?.text ?? "";
+      const sentenceEnd = /[.!?…。！？]["'”’»)\]]*$/.test(word.text) && !/^["'“„«(\[]*\p{Ll}/u.test(next);
+      const clauseEnd = line.length >= LONG_LINE && /[,;:]$/.test(word.text);
+      if (sentenceEnd || clauseEnd || line.length >= LONG_LINE * 2) close();
+    });
+    close();
+  }
+  return lines;
+}
+
+/**
+ * What AI33 charges to transcribe this much audio: 2 credits for every started
+ * 0.8 s, which is the estimate its own site shows before a job is submitted.
+ */
+export function speechCredits(seconds: number | null): number | null {
+  if (!seconds || !Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.ceil(seconds / 0.8) * 2;
+}
+
+/** "vi_VN" → "Vietnamese". Facebook names its caption tracks by locale only. */
+export function languageName(code: string): string {
+  try {
+    return new Intl.DisplayNames(["en"], { type: "language" }).of(code.split(/[-_]/)[0]) ?? code;
+  } catch {
+    return code;
+  }
+}

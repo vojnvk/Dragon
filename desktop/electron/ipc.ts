@@ -3,7 +3,15 @@ import { mkdir } from "node:fs/promises";
 import type { DownloadRequest, Progress, Settings } from "../shared/api";
 import { getSettings, setSettings } from "./settings";
 import { updateYtdlp, ytdlpStatus } from "./update";
-import { cancelDownload, fetchInfo, fetchTranscript, saveThumbnail, startDownload } from "./ytdlp";
+import { credits } from "./ai33";
+import {
+  cancelDownload,
+  fetchInfo,
+  fetchTranscript,
+  saveThumbnail,
+  startDownload,
+  transcribeSpeech,
+} from "./ytdlp";
 import { isSupportedUrl } from "./ytdlp-core";
 
 function requireSupported(url: unknown): string {
@@ -83,9 +91,21 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   ipcMain.handle("download:cancel", () => cancelDownload());
 
   ipcMain.handle("transcript", (_e, url: unknown, lang: unknown) => {
-    // The language goes into a yt-dlp argument; keep it to a BCP 47-ish tag.
-    const code = typeof lang === "string" && /^[a-zA-Z0-9-]{2,20}$/.test(lang) ? lang : "en";
+    // The language goes into a yt-dlp argument; keep it to a BCP 47-ish tag,
+    // or a locale like Facebook's vi_VN.
+    const code = typeof lang === "string" && /^[a-zA-Z0-9_-]{2,20}$/.test(lang) ? lang : "en";
     return fetchTranscript(requireSupported(url), code);
+  });
+
+  ipcMain.handle("speech:transcribe", (e, url: unknown) =>
+    transcribeSpeech(requireSupported(url), (stage) => {
+      if (!e.sender.isDestroyed()) e.sender.send("speech:stage", stage);
+    }),
+  );
+  ipcMain.handle("speech:credits", () => {
+    const { ai33ApiKey } = getSettings();
+    if (!ai33ApiKey) throw new Error("No AI33 API key is set.");
+    return credits(ai33ApiKey);
   });
 
   ipcMain.handle("thumb:save", (_e, src: unknown, title: unknown) =>
@@ -108,6 +128,7 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (typeof patch?.downloadDir === "string" && patch.downloadDir) clean.downloadDir = patch.downloadDir;
     if (typeof patch?.cookiesFile === "string") clean.cookiesFile = patch.cookiesFile;
     if (typeof patch?.cookiesFromBrowser === "string") clean.cookiesFromBrowser = patch.cookiesFromBrowser;
+    if (typeof patch?.ai33ApiKey === "string") clean.ai33ApiKey = patch.ai33ApiKey.trim();
     return setSettings(clean);
   });
   ipcMain.handle("settings:chooseDownloadDir", async (e) => {

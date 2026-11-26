@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
   cleanError,
+  cuesToLines,
   explain,
   formatSelector,
   humanSpeed,
@@ -10,10 +11,13 @@ import {
   isYouTubeUrl,
   json3ToLines,
   json3ToText,
+  languageName,
   linesWithTimestamps,
   parseProgressLine,
+  scribeToLines,
   siteArgs,
   siteOf,
+  speechCredits,
 } from "./ytdlp-core.ts";
 
 describe("isYouTubeUrl", () => {
@@ -183,5 +187,113 @@ describe("linesWithTimestamps", () => {
       }),
     );
     assert.equal(linesWithTimestamps(lines), "[0:00] first\n[1:06] second\n[1:00:00] third");
+  });
+});
+
+describe("cuesToLines", () => {
+  it("reads SRT, joining a cue's rows", () => {
+    const srt = "1\n00:00:00,000 --> 00:00:04,076\nfirst row\nsecond row\n\n2\n00:01:05,500 --> 00:01:08,000\nnext cue\n";
+    assert.deepEqual(cuesToLines(srt), [
+      { start: 0, text: "first row second row" },
+      { start: 65.5, text: "next cue" },
+    ]);
+  });
+  it("reads WebVTT, skipping the header and dropping tags", () => {
+    const vtt = "﻿WEBVTT\r\nKind: captions\r\n\r\nNOTE made up\r\n\r\n00:02.500 --> 00:04.000 align:start\r\n<c.yellow>hello</c> <i>there</i>\r\n\r\n01:00:00.000 --> 01:00:01.000\r\nan hour in\r\n";
+    assert.deepEqual(cuesToLines(vtt), [
+      { start: 2.5, text: "hello there" },
+      { start: 3600, text: "an hour in" },
+    ]);
+  });
+  it("returns nothing for a file with no cues", () => {
+    assert.deepEqual(cuesToLines(""), []);
+    assert.deepEqual(cuesToLines("WEBVTT\n"), []);
+  });
+});
+
+describe("scribeToLines", () => {
+  // Words separated by explicit spacing entries, 0.4 s each, as Scribe sends them.
+  const scribe = (sentence: string, startAt = 0, extra: object[] = []) => {
+    const words: object[] = [];
+    sentence.split(" ").forEach((text, i) => {
+      if (i > 0) words.push({ text: " ", type: "spacing", start: startAt + i * 0.5 - 0.1, end: startAt + i * 0.5 });
+      words.push({ text, type: "word", start: startAt + i * 0.5, end: startAt + i * 0.5 + 0.4 });
+    });
+    return { language_code: "eng", words: [...words, ...extra] };
+  };
+
+  it("makes one line per sentence, timed by its first word", () => {
+    const raw = JSON.stringify([scribe("One two three. Four five! Six?")]);
+    assert.deepEqual(scribeToLines(raw), [
+      { start: 0, text: "One two three." },
+      { start: 1.5, text: "Four five!" },
+      { start: 2.5, text: "Six?" },
+    ]);
+  });
+  it("accepts a bare object as well as a list", () => {
+    assert.equal(scribeToLines(JSON.stringify(scribe("Just one."))).length, 1);
+  });
+  it("does not break after a full stop that is followed by lower case", () => {
+    const lines = scribeToLines(JSON.stringify(scribe("Dne 22. června 1941 začala tzv. druhá fáze. Pak ticho.")));
+    assert.deepEqual(
+      lines.map((l) => l.text),
+      ["Dne 22. června 1941 začala tzv. druhá fáze.", "Pak ticho."],
+    );
+  });
+  it("starts a new line after a long pause", () => {
+    const raw = JSON.stringify({ words: [...scribe("no stop here").words, ...scribe("later on", 20).words] });
+    assert.deepEqual(scribeToLines(raw), [
+      { start: 0, text: "no stop here" },
+      { start: 20, text: "later on" },
+    ]);
+  });
+  it("cuts a sentence that never ends at a comma", () => {
+    const run = Array.from({ length: 80 }, (_, i) => (i % 10 === 9 ? "word," : "word")).join(" ");
+    const lines = scribeToLines(JSON.stringify(scribe(run)));
+    assert.ok(lines.length > 1);
+    assert.ok(lines.every((l) => l.text.length <= 300));
+    assert.ok(lines[0].text.endsWith(","));
+  });
+  it("leaves out audio events and keeps unspaced scripts unspaced", () => {
+    const withEvent = scribe("Hello there.", 0, [{ text: "(laughter)", type: "audio_event", start: 2, end: 3 }]);
+    assert.deepEqual(scribeToLines(JSON.stringify(withEvent)), [{ start: 0, text: "Hello there." }]);
+
+    const unspaced = {
+      words: [
+        { text: "你", type: "word", start: 0, end: 0.2 },
+        { text: "好", type: "word", start: 0.2, end: 0.4 },
+        { text: " ", type: "spacing", start: 0.4, end: 0.5 },
+        { text: "世界。", type: "word", start: 0.5, end: 0.9 },
+      ],
+    };
+    assert.deepEqual(scribeToLines(JSON.stringify(unspaced)), [{ start: 0, text: "你好 世界。" }]);
+  });
+  it("returns nothing when there are no words", () => {
+    assert.deepEqual(scribeToLines("[]"), []);
+    assert.deepEqual(scribeToLines(JSON.stringify([{ text: "", words: [] }])), []);
+  });
+});
+
+describe("speechCredits", () => {
+  it("charges 2 credits per started 0.8 s", () => {
+    // What AI33 really took for a 12.006 s clip.
+    assert.equal(speechCredits(12.006485), 32);
+    assert.equal(speechCredits(0.8), 2);
+    assert.equal(speechCredits(60), 150);
+  });
+  it("has no estimate without a length", () => {
+    assert.equal(speechCredits(null), null);
+    assert.equal(speechCredits(0), null);
+  });
+});
+
+describe("languageName", () => {
+  it("names a locale by its language", () => {
+    assert.equal(languageName("vi_VN"), "Vietnamese");
+    assert.equal(languageName("en-US"), "English");
+    assert.equal(languageName("cs"), "Czech");
+  });
+  it("hands back what it cannot name", () => {
+    assert.equal(languageName("live_chat"), "live_chat");
   });
 });

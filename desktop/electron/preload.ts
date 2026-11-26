@@ -7,6 +7,19 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): () => void {
   return () => ipcRenderer.removeListener(channel, listener);
 }
 
+/**
+ * Electron wraps whatever a handler throws as "Error invoking remote method
+ * 'x': Error: …". Only the last part was written for the person reading it.
+ */
+async function invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
+  try {
+    return (await ipcRenderer.invoke(channel, ...args)) as T;
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new Error(message.replace(/^Error invoking remote method '[^']*': (?:\w*Error: )?/, ""));
+  }
+}
+
 const api: DragonApi = {
   platform: process.platform as Platform,
 
@@ -14,21 +27,27 @@ const api: DragonApi = {
     minimize: () => ipcRenderer.send("window:minimize"),
     toggleMaximize: () => ipcRenderer.send("window:toggleMaximize"),
     close: () => ipcRenderer.send("window:close"),
-    isMaximized: () => ipcRenderer.invoke("window:isMaximized"),
+    isMaximized: () => invoke("window:isMaximized"),
     onMaximized: (cb) => subscribe("window:maximized", cb),
   },
 
-  info: (url) => ipcRenderer.invoke("info", url),
+  info: (url) => invoke("info", url),
 
   download: {
-    start: (req) => ipcRenderer.invoke("download:start", req),
-    cancel: () => ipcRenderer.invoke("download:cancel"),
+    start: (req) => invoke("download:start", req),
+    cancel: () => invoke("download:cancel"),
     onProgress: (cb) => subscribe("download:progress", cb),
   },
 
-  saveThumbnail: (src, title) => ipcRenderer.invoke("thumb:save", src, title),
+  saveThumbnail: (src, title) => invoke("thumb:save", src, title),
 
-  transcript: (url, lang) => ipcRenderer.invoke("transcript", url, lang),
+  transcript: (url, lang) => invoke("transcript", url, lang),
+
+  speech: {
+    transcribe: (url) => invoke("speech:transcribe", url),
+    onStage: (cb) => subscribe("speech:stage", cb),
+    credits: () => invoke("speech:credits"),
+  },
 
   shell: {
     showItemInFolder: (filePath) => ipcRenderer.send("shell:showItemInFolder", filePath),
@@ -37,15 +56,15 @@ const api: DragonApi = {
   },
 
   settings: {
-    get: () => ipcRenderer.invoke("settings:get"),
-    set: (patch) => ipcRenderer.invoke("settings:set", patch),
-    chooseDownloadDir: () => ipcRenderer.invoke("settings:chooseDownloadDir"),
-    chooseCookiesFile: () => ipcRenderer.invoke("settings:chooseCookiesFile"),
+    get: () => invoke("settings:get"),
+    set: (patch) => invoke("settings:set", patch),
+    chooseDownloadDir: () => invoke("settings:chooseDownloadDir"),
+    chooseCookiesFile: () => invoke("settings:chooseCookiesFile"),
   },
 
   ytdlp: {
-    status: () => ipcRenderer.invoke("ytdlp:status"),
-    update: () => ipcRenderer.invoke("ytdlp:update"),
+    status: () => invoke("ytdlp:status"),
+    update: () => invoke("ytdlp:update"),
     onUpdateProgress: (cb) => subscribe("ytdlp:updateProgress", cb),
   },
 };

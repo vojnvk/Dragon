@@ -3,22 +3,35 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import type { Caption, DownloadRequest, DownloadResult, Progress, Transcript, VideoInfo } from "../shared/api";
+import type {
+  Caption,
+  DownloadRequest,
+  DownloadResult,
+  Progress,
+  SpeechStage,
+  Transcript,
+  VideoInfo,
+} from "../shared/api";
+import { MAX_UPLOAD_BYTES, transcribe } from "./ai33";
 import { resolveFfmpeg, resolveYtdlp } from "./paths";
 import { getSettings } from "./settings";
 import {
   CORE_ARGS,
   PROGRESS_TEMPLATE,
+  type CaptionLine,
   cleanError,
+  cuesToLines,
   explain,
   formatDuration,
   formatSelector,
   isGated,
   json3ToLines,
+  languageName,
   linesWithTimestamps,
   parseProgressLine,
   siteArgs,
   siteOf,
+  speechCredits,
 } from "./ytdlp-core";
 
 export class YtdlpMissingError extends Error {
@@ -45,11 +58,16 @@ function baseArgs(): string[] {
   return args;
 }
 
-/** Run yt-dlp and buffer stdout. Used for metadata and --version only. */
+/** Every yt-dlp started through run() that has not exited yet. */
+const running = new Set<ChildProcess>();
+
+/** Run yt-dlp and buffer stdout. For everything but the video download itself. */
 function run(args: string[], timeoutMs = 60_000): Promise<string> {
   const exe = binary();
   return new Promise((resolve, reject) => {
-    const child = spawn(exe, args, { windowsHide: true });
+    // Its own process group on POSIX, so killTree reaches the real yt-dlp too.
+    const child = spawn(exe, args, { windowsHide: true, detached: process.platform !== "win32" });
+    running.add(child);
     let out = "";
     let err = "";
     const timer = setTimeout(() => {
@@ -61,10 +79,12 @@ function run(args: string[], timeoutMs = 60_000): Promise<string> {
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => {
       clearTimeout(timer);
+      running.delete(child);
       reject(e);
     });
     child.on("close", (code) => {
       clearTimeout(timer);
+      running.delete(child);
       if (code === 0) resolve(out);
       else reject(new Error(explain(cleanError(err) || `yt-dlp exited with code ${code}`)));
     });
@@ -88,20 +108,33 @@ type RawThumb = { url?: string; width?: number };
 type RawSubs = Record<string, { name?: string }[]>;
 
 /**
- * Manual subtitles in every language they exist in, then auto-captions for
- * the video's own language and English. YouTube offers auto-captions machine
- * translated into 150+ languages; listing them all would bury the useful ones.
+ * Manual subtitles in every language they exist in, then auto-captions. On
+ * YouTube that means the video's own language and English only: it offers
+ * auto-captions machine translated into 150+ languages, and listing them all
+ * would bury the useful ones. Elsewhere the few that exist are all real.
  */
-function listCaptions(subs: RawSubs | undefined, auto: RawSubs | undefined, language?: string): Caption[] {
+function listCaptions(
+  subs: RawSubs | undefined,
+  auto: RawSubs | undefined,
+  language: string | undefined,
+  youtube: boolean,
+): Caption[] {
+  // Facebook names its tracks "und"; the locale they are filed under says more.
+  const name = (lang: string, tracks: { name?: string }[]) => {
+    const given = tracks[0]?.name;
+    return given && given !== "und" ? given : languageName(lang);
+  };
   const out: Caption[] = [];
   for (const [lang, tracks] of Object.entries(subs ?? {})) {
-    out.push({ lang, label: tracks[0]?.name ?? lang, auto: false });
+    out.push({ lang, label: name(lang, tracks), auto: false });
   }
-  const wanted = [...new Set([language, "en"].filter((l): l is string => Boolean(l)))];
+  const wanted = youtube
+    ? [...new Set([language, "en"].filter((l): l is string => Boolean(l)))]
+    : Object.keys(auto ?? {});
   for (const lang of wanted) {
     const tracks = auto?.[lang];
     if (tracks && !out.some((c) => c.lang === lang)) {
-      out.push({ lang, label: `${tracks[0]?.name ?? lang} (auto)`, auto: true });
+      out.push({ lang, label: `${name(lang, tracks)} (auto)`, auto: true });
     }
   }
   return out;
@@ -174,8 +207,8 @@ export async function fetchInfo(url: string): Promise<VideoInfo> {
       ...heights.map((h) => ({ value: String(h), label: `${h}p` })),
       { value: "audio", label: "Audio only (m4a)" },
     ],
-    // The transcript reader only understands YouTube's json3 captions.
-    captions: youtube ? listCaptions(info.subtitles, info.automatic_captions, info.language) : [],
+    captions: listCaptions(info.subtitles, info.automatic_captions, info.language, youtube),
+    speechCredits: speechCredits(info.duration ?? null),
   };
 }
 
@@ -221,6 +254,12 @@ export function cancelDownload(): void {
   if (!active) return;
   active.cancelled = true;
   if (active.child) killTree(active.child);
+}
+
+/** On quit: the download, and whatever else is still fetching captions or audio. */
+export function killAll(): void {
+  cancelDownload();
+  for (const child of running) killTree(child);
 }
 
 /**
@@ -402,8 +441,20 @@ export async function startDownload(
 // ---------------------------------------------------------------------------
 // Transcript
 
+/** YouTube serves json3; Facebook only SRT. */
+const CAPTION_FILE = /\.(json3|srt|vtt)$/;
+
+/** Flatten the lines to text and save them next to the videos. */
+async function writeTranscript(lines: CaptionLine[], name: string): Promise<Transcript> {
+  const { downloadDir } = getSettings();
+  const text = lines.map((l) => l.text).join("\n");
+  const filePath = path.join(downloadDir, freeName(downloadDir, name));
+  await writeFile(filePath, `${text}\n`, "utf8");
+  return { filePath, text, timed: linesWithTimestamps(lines) };
+}
+
 /**
- * Subtitles only, no media. yt-dlp writes `<name>.<lang>.json3` into the
+ * Subtitles only, no media. yt-dlp writes `<name>.<lang>.<format>` into the
  * scratch folder; that is flattened to text and saved next to the videos.
  */
 export async function fetchTranscript(url: string, lang: string): Promise<Transcript> {
@@ -414,29 +465,76 @@ export async function fetchTranscript(url: string, lang: string): Promise<Transc
     await run(
       [
         ...baseArgs(),
+        ...siteArgs(url),
         "--skip-download",
         "--write-subs",
         "--write-auto-subs",
         "--sub-langs",
         lang,
         "--sub-format",
-        "json3",
+        "json3/srt/vtt",
         "-o",
         path.join(scratch, "%(title).150B [%(id)s]"),
         url,
       ],
       120_000,
     );
-    const produced = (await readdir(scratch)).find((f) => f.endsWith(".json3"));
+    const produced = (await readdir(scratch)).find((f) => CAPTION_FILE.test(f));
     if (!produced) throw new Error(`No ${lang} captions were available for this video.`);
 
-    const lines = json3ToLines(await readFile(path.join(scratch, produced), "utf8"));
-    const text = lines.map((l) => l.text).join("\n");
-    const filename = freeName(downloadDir, produced.replace(/\.json3$/, ".txt"));
-    const filePath = path.join(downloadDir, filename);
-    await writeFile(filePath, `${text}\n`, "utf8");
-    return { filePath, text, timed: linesWithTimestamps(lines) };
+    const raw = await readFile(path.join(scratch, produced), "utf8");
+    const lines = produced.endsWith(".json3") ? json3ToLines(raw) : cuesToLines(raw);
+    return await writeTranscript(lines, produced.replace(CAPTION_FILE, ".txt"));
   } finally {
+    await rm(scratch, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+/** Videos being transcribed right now. Each job is paid for, so the same one never runs twice at once. */
+const transcribing = new Set<string>();
+
+/**
+ * For a video with no captions: fetch only the audio and have AI33 turn the
+ * speech into text. Saved the same way as a caption transcript.
+ */
+export async function transcribeSpeech(url: string, onStage: (stage: SpeechStage) => void): Promise<Transcript> {
+  const { downloadDir, ai33ApiKey } = getSettings();
+  if (!ai33ApiKey) throw new Error("Add an AI33 API key in Settings to transcribe audio.");
+  if (transcribing.has(url)) throw new Error("This video is already being transcribed.");
+
+  const scratch = path.join(downloadDir, `.dragon-${randomUUID()}`);
+  transcribing.add(url);
+  try {
+    await mkdir(scratch, { recursive: true });
+    onStage("audio");
+    await run(
+      [
+        ...baseArgs(),
+        ...siteArgs(url),
+        "-f",
+        formatSelector("audio").format,
+        "--extract-audio",
+        "--audio-format",
+        "m4a",
+        "-o",
+        path.join(scratch, "%(title).150B [%(id)s].%(ext)s"),
+        url,
+      ],
+      30 * 60_000,
+    );
+    const audio = await pickOutput(scratch);
+    if (!audio) throw new Error("yt-dlp could not fetch the audio of this video.");
+    if (audio.size > MAX_UPLOAD_BYTES) {
+      throw new Error(
+        `The audio is ${Math.round(audio.size / 1048576)} MB and AI33 takes 200 MB at most, so this video is too long to transcribe.`,
+      );
+    }
+
+    const speech = await transcribe(ai33ApiKey, path.join(scratch, audio.file), onStage);
+    const saved = await writeTranscript(speech.lines, `${path.parse(audio.file).name}.txt`);
+    return { ...saved, creditsLeft: speech.creditsLeft };
+  } finally {
+    transcribing.delete(url);
     await rm(scratch, { recursive: true, force: true }).catch(() => {});
   }
 }
