@@ -25,6 +25,7 @@ import {
   formatDuration,
   formatSelector,
   isGated,
+  isRateLimited,
   json3ToLines,
   languageName,
   linesWithTimestamps,
@@ -228,7 +229,8 @@ const ATTEMPTS: { extra: string[]; restricted: boolean }[] = [
 ];
 
 type Active = { id: string; child: ChildProcess | null; cancelled: boolean; dir: string };
-let active: Active | null = null;
+/** Downloads in flight, by id. The queue decides how many that is. */
+const active = new Map<string, Active>();
 
 /**
  * The yt-dlp binaries are PyInstaller one-file builds: the executable we spawn
@@ -250,15 +252,16 @@ function killTree(child: ChildProcess): void {
   }
 }
 
-export function cancelDownload(): void {
-  if (!active) return;
-  active.cancelled = true;
-  if (active.child) killTree(active.child);
+export function cancelDownload(id: string): void {
+  const state = active.get(id);
+  if (!state) return;
+  state.cancelled = true;
+  if (state.child) killTree(state.child);
 }
 
-/** On quit: the download, and whatever else is still fetching captions or audio. */
+/** On quit: every download, and whatever else is still fetching captions or audio. */
 export function killAll(): void {
-  cancelDownload();
+  for (const id of active.keys()) cancelDownload(id);
   for (const child of running) killTree(child);
 }
 
@@ -288,7 +291,9 @@ async function runAttempt(
     "--fragment-retries",
     "5",
     "--concurrent-fragments",
-    "4",
+    // Several downloads already run side by side; more connections per video
+    // would only look like a flood to the site.
+    "2",
     "--newline",
     "--progress",
     "--progress-template",
@@ -326,6 +331,7 @@ async function runAttempt(
           progress.speed = line.speed;
           progress.eta = line.eta;
           progress.status = "downloading";
+          if (line.title) progress.title = line.title;
         }
         onProgress({ ...progress });
       }
@@ -353,29 +359,37 @@ async function pickOutput(dir: string): Promise<{ file: string; size: number } |
   return picked;
 }
 
+/**
+ * Names handed out but not yet on disk. Two downloads of the same video can
+ * finish together, and the second must not pick the name the first is about
+ * to move into.
+ */
+const claimed = new Set<string>();
+
 /** "Name.mp4" → "Name (2).mp4" until it no longer collides. */
 function freeName(dir: string, filename: string): string {
   const ext = path.extname(filename);
   const stem = filename.slice(0, -ext.length || undefined);
+  const taken = (name: string) => existsSync(path.join(dir, name)) || claimed.has(path.join(dir, name));
   let candidate = filename;
-  for (let n = 2; existsSync(path.join(dir, candidate)); n += 1) {
+  for (let n = 2; taken(candidate); n += 1) {
     candidate = `${stem} (${n})${ext}`;
   }
   return candidate;
 }
 
 export async function startDownload(
+  id: string,
   req: DownloadRequest,
   onProgress: (p: Progress) => void,
 ): Promise<DownloadResult> {
-  if (active) throw new Error("A download is already running.");
+  if (active.has(id)) throw new Error("This download is already running.");
   // Fail before touching disk if the binary is gone.
   binary();
 
   const { downloadDir } = getSettings();
-  const id = randomUUID();
   const state: Active = { id, child: null, cancelled: false, dir: path.join(downloadDir, `.dragon-${id}`) };
-  active = state;
+  active.set(id, state);
 
   const result: DownloadResult = {
     id,
@@ -406,7 +420,12 @@ export async function startDownload(
       if (output) {
         const filename = freeName(downloadDir, output.file);
         const filePath = path.join(downloadDir, filename);
-        await rename(path.join(state.dir, output.file), filePath);
+        claimed.add(filePath);
+        try {
+          await rename(path.join(state.dir, output.file), filePath);
+        } finally {
+          claimed.delete(filePath);
+        }
         Object.assign(result, {
           status: "done",
           filePath,
@@ -419,8 +438,9 @@ export async function startDownload(
       }
 
       lastError = stderr || lastError;
-      // Only the gate is worth a second, lower-quality try.
-      if (!isGated(stderr)) break;
+      // Only the gate is worth a second, lower-quality try. Being told to slow
+      // down is not: the queue waits and retries at full quality instead.
+      if (!isGated(stderr) || isRateLimited(stderr)) break;
       await rm(state.dir, { recursive: true, force: true }).catch(() => {});
       await mkdir(state.dir, { recursive: true });
     }
@@ -434,7 +454,7 @@ export async function startDownload(
   } finally {
     // Right after a kill, Windows can still hold the .part files for a moment.
     await rm(state.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
-    active = null;
+    active.delete(id);
   }
 }
 

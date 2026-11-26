@@ -1,18 +1,26 @@
 import { BrowserWindow, Notification, dialog, ipcMain, shell } from "electron";
 import { mkdir } from "node:fs/promises";
-import type { DownloadRequest, Progress, Settings } from "../shared/api";
+import type { DownloadJob, DownloadRequest, Settings } from "../shared/api";
 import { getSettings, setSettings } from "./settings";
 import { updateYtdlp, ytdlpStatus } from "./update";
 import { credits } from "./ai33";
 import {
-  cancelDownload,
+  addJobs,
+  cancelAllJobs,
+  cancelJob,
+  clearFinished,
+  listJobs,
+  onQueue,
+  overallProgress,
+  parallelChanged,
+} from "./queue";
+import {
   fetchInfo,
   fetchTranscript,
   saveThumbnail,
-  startDownload,
   transcribeSpeech,
 } from "./ytdlp";
-import { isSupportedUrl } from "./ytdlp-core";
+import { clampParallel, isSupportedUrl } from "./ytdlp-core";
 
 function requireSupported(url: unknown): string {
   const value = typeof url === "string" ? url.trim() : "";
@@ -49,46 +57,53 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
   // -- yt-dlp ------------------------------------------------------------------
   ipcMain.handle("info", (_e, url: unknown) => fetchInfo(requireSupported(url)));
 
-  ipcMain.handle("download:start", async (e, raw: DownloadRequest) => {
-    const win = target(e);
-    if (!win) throw new Error("No window.");
-    const req: DownloadRequest = {
-      url: requireSupported(raw?.url),
-      quality: typeof raw?.quality === "string" ? raw.quality : "best",
-      title: typeof raw?.title === "string" ? raw.title : "",
-    };
-    await mkdir(getSettings().downloadDir, { recursive: true });
-
-    const onProgress = (p: Progress) => {
-      if (win.isDestroyed()) return;
-      win.webContents.send("download:progress", p);
-      // Mirror into the taskbar / dock icon.
-      if (p.status === "downloading") win.setProgressBar(Math.max(0.01, p.percent / 100));
-      else if (p.status === "merging") win.setProgressBar(1, { mode: "indeterminate" });
-      else win.setProgressBar(-1);
-    };
-
-    try {
-      const result = await startDownload(req, onProgress);
-      if (result.status === "done" && !win.isFocused() && Notification.isSupported()) {
-        const n = new Notification({
-          title: "Download finished",
-          body: result.filename ?? req.title,
-          silent: false,
-        });
-        n.on("click", () => {
-          if (result.filePath) shell.showItemInFolder(result.filePath);
-          win.show();
-        });
-        n.show();
-      }
-      return result;
-    } finally {
-      if (!win.isDestroyed()) win.setProgressBar(-1);
-    }
+  // The queue outlives any one window; whichever is open gets the updates.
+  onQueue({
+    update(job: DownloadJob) {
+      const win = getWindow();
+      if (!win || win.isDestroyed()) return;
+      win.webContents.send("download:update", job);
+      // Mirror the whole queue into the taskbar / dock icon.
+      const overall = overallProgress();
+      if (!overall) win.setProgressBar(-1);
+      else if (overall.merging) win.setProgressBar(1, { mode: "indeterminate" });
+      else win.setProgressBar(Math.max(0.01, overall.fraction));
+    },
+    idle(done) {
+      const win = getWindow();
+      if (!win || win.isDestroyed()) return;
+      win.setProgressBar(-1);
+      if (win.isFocused() || !Notification.isSupported()) return;
+      const last = done[done.length - 1];
+      const n = new Notification({
+        title: done.length === 1 ? "Download finished" : `${done.length} downloads finished`,
+        body: done.length === 1 ? (last.filename ?? last.title) : "Everything in the queue is saved.",
+        silent: false,
+      });
+      n.on("click", () => {
+        if (last.filePath) shell.showItemInFolder(last.filePath);
+        win.show();
+      });
+      n.show();
+    },
   });
 
-  ipcMain.handle("download:cancel", () => cancelDownload());
+  ipcMain.handle("download:add", async (_e, raw: unknown) => {
+    const list = Array.isArray(raw) ? (raw as Partial<DownloadRequest>[]) : [];
+    const reqs: DownloadRequest[] = list.map((r) => ({
+      url: requireSupported(r?.url),
+      quality: typeof r?.quality === "string" ? r.quality : "best",
+      title: typeof r?.title === "string" ? r.title : "",
+    }));
+    await mkdir(getSettings().downloadDir, { recursive: true });
+    return addJobs(reqs);
+  });
+  ipcMain.handle("download:list", () => listJobs());
+  ipcMain.handle("download:cancel", (_e, id: unknown) => {
+    if (typeof id === "string") cancelJob(id);
+  });
+  ipcMain.handle("download:cancelAll", () => cancelAllJobs());
+  ipcMain.handle("download:clear", () => clearFinished());
 
   ipcMain.handle("transcript", (_e, url: unknown, lang: unknown) => {
     // The language goes into a yt-dlp argument; keep it to a BCP 47-ish tag,
@@ -129,7 +144,10 @@ export function registerIpc(getWindow: () => BrowserWindow | null): void {
     if (typeof patch?.cookiesFile === "string") clean.cookiesFile = patch.cookiesFile;
     if (typeof patch?.cookiesFromBrowser === "string") clean.cookiesFromBrowser = patch.cookiesFromBrowser;
     if (typeof patch?.ai33ApiKey === "string") clean.ai33ApiKey = patch.ai33ApiKey.trim();
-    return setSettings(clean);
+    if (patch?.parallelDownloads !== undefined) clean.parallelDownloads = clampParallel(patch.parallelDownloads);
+    const next = setSettings(clean);
+    if (clean.parallelDownloads !== undefined) parallelChanged();
+    return next;
   });
   ipcMain.handle("settings:chooseDownloadDir", async (e) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(target(e)!, {

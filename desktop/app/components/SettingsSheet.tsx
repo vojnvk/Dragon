@@ -148,6 +148,30 @@ export function SettingsSheet({ open, onClose, settings, onSettings, platform }:
             </div>
           </section>
 
+          {/* Queue */}
+          <section className="space-y-2.5">
+            <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Downloads</h3>
+            <label className="flex items-center justify-between gap-3">
+              <span className="text-xs text-foreground/90">Simultaneous downloads</span>
+              <select
+                value={settings.parallelDownloads}
+                onChange={(e) => patch({ parallelDownloads: Number(e.target.value) })}
+                className="field h-9 w-20 text-xs"
+              >
+                {[1, 2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <p className="text-xs leading-relaxed text-muted">
+              Add as many links as you like; this many run at once and the rest wait. Starts are spaced a
+              few seconds apart, and if YouTube or Facebook asks to slow down, Dragon pauses and retries on
+              its own. Above 3, YouTube is more likely to start asking.
+            </p>
+          </section>
+
           {/* Cookies */}
           <section className="space-y-2.5">
             <h3 className="text-xs font-medium uppercase tracking-wider text-muted">Cookies</h3>

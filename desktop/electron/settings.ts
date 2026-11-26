@@ -2,6 +2,7 @@ import { app } from "electron";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Settings } from "../shared/api";
+import { PARALLEL_RANGE } from "./ytdlp-core";
 
 function settingsFile(): string {
   return path.join(app.getPath("userData"), "settings.json");
@@ -13,6 +14,7 @@ function defaults(): Settings {
     cookiesFromBrowser: "",
     cookiesFile: "",
     ai33ApiKey: "",
+    parallelDownloads: PARALLEL_RANGE.fallback,
   };
 }
 

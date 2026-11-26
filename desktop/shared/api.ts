@@ -38,7 +38,7 @@ export type Transcript = {
 /** Where a speech-to-text job is: fetching the audio, sending it, waiting for AI33. */
 export type SpeechStage = "audio" | "uploading" | "transcribing";
 
-export type DownloadStatus = "downloading" | "merging" | "done" | "error" | "cancelled";
+export type DownloadStatus = "queued" | "downloading" | "merging" | "done" | "error" | "cancelled";
 
 export type Progress = {
   id: string;
@@ -49,12 +49,14 @@ export type Progress = {
   speed: string | null;
   /** Seconds. */
   eta: number | null;
+  /** What yt-dlp calls the video, once it knows. */
+  title?: string | null;
 };
 
 export type DownloadRequest = {
   url: string;
   quality: string;
-  /** Used only for the notification text. */
+  /** Shown in the queue; empty for links added in bulk, filled in once yt-dlp reads it. */
   title: string;
 };
 
@@ -70,6 +72,25 @@ export type DownloadResult = {
   error: string | null;
 };
 
+/** One entry in the download queue, as the renderer sees it. */
+export type DownloadJob = {
+  id: string;
+  url: string;
+  quality: string;
+  title: string;
+  status: DownloadStatus;
+  percent: number;
+  speed: string | null;
+  eta: number | null;
+  /** Epoch ms. Set while a queued job waits out a pause the site asked for. */
+  waitUntil: number | null;
+  filePath: string | null;
+  filename: string | null;
+  size: number | null;
+  restricted: boolean;
+  error: string | null;
+};
+
 export type CookiesFromBrowser = "" | "firefox" | "chrome" | "edge" | "brave" | "safari";
 
 export type Settings = {
@@ -78,6 +99,8 @@ export type Settings = {
   cookiesFile: string;
   /** For speech-to-text on videos without captions; empty when unused. */
   ai33ApiKey: string;
+  /** How many downloads run at once; the rest wait in the queue. */
+  parallelDownloads: number;
 };
 
 export type Platform = "win32" | "darwin" | "linux";
@@ -105,10 +128,15 @@ export type DragonApi = {
 
   info(url: string): Promise<VideoInfo>;
 
+  /** The download queue. As many links as you like; a few run at a time. */
   download: {
-    start(req: DownloadRequest): Promise<DownloadResult>;
-    cancel(): Promise<void>;
-    onProgress(cb: (p: Progress) => void): () => void;
+    add(reqs: DownloadRequest[]): Promise<DownloadJob[]>;
+    list(): Promise<DownloadJob[]>;
+    cancel(id: string): Promise<void>;
+    cancelAll(): Promise<void>;
+    /** Drop finished, failed and cancelled entries from the list. */
+    clear(): Promise<DownloadJob[]>;
+    onUpdate(cb: (job: DownloadJob) => void): () => void;
   };
 
   /** Save the thumbnail into the download folder; resolves with the file path. */

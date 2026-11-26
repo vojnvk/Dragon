@@ -40,6 +40,7 @@ rather than merely unsigned. To sign for real, set `identity` in
 electron/main.ts        window, app:// protocol, CSP, single instance
 electron/ipc.ts         ipcMain handlers
 electron/preload.ts     contextBridge
+electron/queue.ts       download queue: parallel slots, pacing, back-off
 electron/ytdlp.ts       spawn yt-dlp, parse progress, cancel, fallback client
 electron/ytdlp-core.ts  pure helpers, unit tested
 electron/ai33.ts        speech-to-text for videos without captions
@@ -53,6 +54,11 @@ scripts/                yt-dlp fetch, esbuild
 
 ## Notes
 
+- Any number of links can be queued (paste a whole list at once); Settings
+  decides how many run side by side, 3 by default. Starts on the same site are
+  2.5–6.5 s apart, and a 429 or "not a bot" pauses that site for 1, 2, then
+  4 minutes before the job is retried. YouTube and Facebook are paced
+  separately.
 - Downloads go into `<download folder>/.dragon-<id>/` and the finished file is
   renamed into place, so cancelling leaves nothing behind.
 - yt-dlp's binaries are PyInstaller one-file builds: the process you spawn is a

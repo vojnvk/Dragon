@@ -31,3 +31,9 @@ export function isYouTubeUrl(raw: string): boolean {
 export function isSupportedUrl(raw: string): boolean {
   return siteOf(raw) !== null;
 }
+
+/** Every supported link in a pasted blob (one per line, or separated by spaces/commas), deduplicated, in order. */
+export function extractUrls(text: string): string[] {
+  const found = text.match(/https?:\/\/[^\s,;"'<>]+/gi) ?? [];
+  return [...new Set(found.filter(isSupportedUrl))];
+}

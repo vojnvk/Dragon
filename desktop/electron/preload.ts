@@ -34,9 +34,12 @@ const api: DragonApi = {
   info: (url) => invoke("info", url),
 
   download: {
-    start: (req) => invoke("download:start", req),
-    cancel: () => invoke("download:cancel"),
-    onProgress: (cb) => subscribe("download:progress", cb),
+    add: (reqs) => invoke("download:add", reqs),
+    list: () => invoke("download:list"),
+    cancel: (id) => invoke("download:cancel", id),
+    cancelAll: () => invoke("download:cancelAll"),
+    clear: () => invoke("download:clear"),
+    onUpdate: (cb) => subscribe("download:update", cb),
   },
 
   saveThumbnail: (src, title) => invoke("thumb:save", src, title),

@@ -5,12 +5,13 @@
 
 import { siteOf } from "../shared/sites.ts";
 
-export { isSupportedUrl, isYouTubeUrl, siteOf } from "../shared/sites.ts";
+export { extractUrls, isSupportedUrl, isYouTubeUrl, siteOf } from "../shared/sites.ts";
 
 export const CORE_ARGS = ["--no-playlist", "--no-warnings", "--ignore-config", "--no-cache-dir"];
 
+// The title goes last: it is the one field that can itself contain "|".
 export const PROGRESS_TEMPLATE =
-  "download:PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s";
+  "download:PROG|%(progress.downloaded_bytes)s|%(progress.total_bytes)s|%(progress.total_bytes_estimate)s|%(progress.speed)s|%(progress.eta)s|%(info.title)s";
 
 /**
  * Per-site extras. Facebook titles a reel "179K views · 4.1K reactions | Real
@@ -70,7 +71,7 @@ export function humanSpeed(bytesPerSecond: number | null): string | null {
 }
 
 export type ProgressLine =
-  | { kind: "progress"; percent: number | null; speed: string | null; eta: number | null }
+  | { kind: "progress"; percent: number | null; speed: string | null; eta: number | null; title: string | null }
   | { kind: "merging" };
 
 /**
@@ -79,14 +80,16 @@ export type ProgressLine =
  */
 export function parseProgressLine(line: string): ProgressLine | null {
   if (line.startsWith("PROG|")) {
-    const [, downloaded, total, estimate, speed, eta] = line.split("|");
+    const [, downloaded, total, estimate, speed, eta, ...rest] = line.split("|");
     const have = num(downloaded);
     const want = num(total) ?? num(estimate);
+    const title = rest.join("|").trim();
     return {
       kind: "progress",
       percent: have !== null && want ? Math.min(100, (have / want) * 100) : null,
       speed: humanSpeed(num(speed)),
       eta: num(eta),
+      title: title && title !== "NA" ? title : null,
     };
   }
   if (line.includes("[Merger]") || line.includes("[ExtractAudio]") || line.includes("[VideoRemuxer]")) {
@@ -98,6 +101,39 @@ export function parseProgressLine(line: string): ProgressLine | null {
 /** Errors worth retrying on the restricted fallback client. */
 export function isGated(stderr: string): boolean {
   return /403|Forbidden|PO Token|format is not available|Sign in to confirm/i.test(stderr);
+}
+
+/**
+ * The site telling us to slow down rather than refusing the video: worth a
+ * pause and another try, not an error. "not a bot" is YouTube's wording when
+ * too much traffic comes from one address.
+ */
+export function isRateLimited(message: string): boolean {
+  return /\b429\b|Too Many Requests|rate[- ]?limit|not a bot|try again later/i.test(message);
+}
+
+/**
+ * Pause before the next start on the same site. Randomised so a long batch
+ * does not hit the site at a machine-regular interval.
+ */
+export function startGapMs(random: number = Math.random()): number {
+  return Math.round(2_500 + random * 4_000);
+}
+
+/** Pause after being rate limited: 1, 2, then 4 minutes, plus up to 20 s of jitter. */
+export function cooldownMs(backoffs: number, random: number = Math.random()): number {
+  return 60_000 * 2 ** Math.max(0, backoffs - 1) + Math.round(random * 20_000);
+}
+
+export const MAX_BACKOFFS = 3;
+
+/** Simultaneous downloads the user may choose between; 3 is the default. */
+export const PARALLEL_RANGE = { min: 1, max: 6, fallback: 3 };
+
+export function clampParallel(value: unknown): number {
+  const n = typeof value === "number" ? Math.round(value) : Number.NaN;
+  if (!Number.isFinite(n)) return PARALLEL_RANGE.fallback;
+  return Math.min(PARALLEL_RANGE.max, Math.max(PARALLEL_RANGE.min, n));
 }
 
 export function explain(message: string): string {

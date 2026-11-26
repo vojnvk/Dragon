@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DownloadResult, Progress, Settings, SpeechStage, Transcript, VideoInfo } from "@/shared/api";
-import { SITE_NAMES, isSupportedUrl, siteOf } from "@/shared/sites";
+import type { DownloadJob, DownloadRequest, Settings, SpeechStage, Transcript, VideoInfo } from "@/shared/api";
+import { SITE_NAMES, extractUrls, isSupportedUrl, siteOf } from "@/shared/sites";
 import { dragon, useInElectron, usePlatform } from "./lib/dragon";
+import { DownloadList } from "./components/DownloadList";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { TranscriptDialog } from "./components/TranscriptDialog";
 import {
@@ -20,7 +21,6 @@ import {
   XIcon,
 } from "./components/icons";
 
-type Job = { progress: Progress | null; result: DownloadResult | null };
 
 /** The entry in the transcript list that is not a caption track: AI33 speech-to-text. */
 const SPEECH = "speech-to-text";
@@ -31,26 +31,6 @@ const STAGE_LABELS: Record<SpeechStage, string> = {
   transcribing: "Transcribing",
 };
 
-function humanSize(bytes: number | null): string {
-  if (!bytes) return "";
-  const units = ["B", "KB", "MB", "GB"];
-  let value = bytes;
-  let i = 0;
-  while (value >= 1024 && i < units.length - 1) {
-    value /= 1024;
-    i += 1;
-  }
-  return `${value.toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
-}
-
-function humanEta(seconds: number | null): string {
-  if (seconds === null || seconds <= 0) return "";
-  if (seconds < 60) return `${Math.round(seconds)}s left`;
-  const m = Math.floor(seconds / 60);
-  const s = Math.round(seconds % 60);
-  return `${m}:${String(s).padStart(2, "0")} left`;
-}
-
 export default function Home() {
   const [url, setUrl] = useState("");
   const [info, setInfo] = useState<VideoInfo | null>(null);
@@ -58,7 +38,8 @@ export default function Home() {
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [job, setJob] = useState<Job | null>(null);
+  const [jobs, setJobs] = useState<DownloadJob[]>([]);
+  const [notice, setNotice] = useState<string | null>(null);
   const [thumb, setThumb] = useState<"idle" | "saving" | "saved">("idle");
   const [captionLang, setCaptionLang] = useState("");
   const [transcript, setTranscript] = useState<{
@@ -84,7 +65,7 @@ export default function Home() {
     setFetching(true);
     setError(null);
     setInfo(null);
-    setJob(null);
+    setNotice(null);
     setThumb("idle");
     setTranscript({ busy: false, result: null, open: false });
     try {
@@ -101,20 +82,45 @@ export default function Home() {
     }
   }, []);
 
-  // Boot: settings, platform, progress feed, global shortcuts.
+  const enqueueAll = useCallback(async (urls: string[]) => {
+    setError(null);
+    try {
+      await dragon().download.add(urls.map((u) => ({ url: u, quality: "best", title: "" })));
+      setNotice(`Added ${urls.length} links to the queue at the best quality.`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not add to the queue.");
+    }
+  }, []);
+
+  // Boot: settings, platform, queue feed, global shortcuts.
   useEffect(() => {
     if (!inElectron) return;
     const api = dragon();
     void api.settings.get().then(setSettings);
 
-    const offProgress = api.download.onProgress((p) =>
-      setJob((prev) => (prev ? { ...prev, progress: p } : prev)),
+    void api.download.list().then(setJobs);
+    const offUpdate = api.download.onUpdate((job) =>
+      setJobs((prev) => {
+        const at = prev.findIndex((j) => j.id === job.id);
+        if (at === -1) return [...prev, job];
+        const next = prev.slice();
+        next[at] = job;
+        return next;
+      }),
     );
     const offStage = api.speech.onStage(setStage);
 
     // Paste a link anywhere in the window and it is looked up straight away.
+    // Paste several and they all go into the queue at the best quality.
     const onPaste = (e: ClipboardEvent) => {
       const text = e.clipboardData?.getData("text") ?? "";
+      const urls = extractUrls(text);
+      if (urls.length > 1) {
+        e.preventDefault();
+        setUrl("");
+        void enqueueAll(urls);
+        return;
+      }
       if (!isSupportedUrl(text)) return;
       e.preventDefault();
       setUrl(text.trim());
@@ -130,27 +136,25 @@ export default function Home() {
     document.addEventListener("paste", onPaste);
     window.addEventListener("keydown", onKey);
     return () => {
-      offProgress();
+      offUpdate();
       offStage();
       document.removeEventListener("paste", onPaste);
       window.removeEventListener("keydown", onKey);
     };
-  }, [inElectron, lookup]);
+  }, [inElectron, lookup, enqueueAll]);
 
-  async function startDownload() {
-    if (!info) return;
+  async function enqueue(reqs: DownloadRequest[]) {
     setError(null);
-    setJob({
-      progress: { id: "", status: "downloading", percent: 0, speed: null, eta: null },
-      result: null,
-    });
     try {
-      const result = await dragon().download.start({ url: info.webpageUrl, quality, title: info.title });
-      setJob((prev) => (prev ? { ...prev, result } : prev));
+      await dragon().download.add(reqs);
     } catch (e) {
-      setJob(null);
-      setError(e instanceof Error ? e.message : "Download failed.");
+      setError(e instanceof Error ? e.message : "Could not add to the queue.");
     }
+  }
+
+  function startDownload() {
+    if (!info) return;
+    void enqueue([{ url: info.webpageUrl, quality, title: info.title }]);
   }
 
   async function saveThumbnail() {
@@ -214,10 +218,16 @@ export default function Home() {
     setTimeout(() => setCopied(false), 1600);
   }
 
-  const progress = job?.progress ?? null;
-  const result = job?.result ?? null;
-  const busy = Boolean(job && !result);
-  const merging = progress?.status === "merging";
+  // This video at this quality, if it is already in the queue.
+  const queued = info
+    ? jobs.find(
+        (j) =>
+          j.url === info.webpageUrl &&
+          j.quality === quality &&
+          (j.status === "queued" || j.status === "downloading" || j.status === "merging"),
+      )
+    : undefined;
+  const savedBefore = info ? jobs.some((j) => j.url === info.webpageUrl && j.status === "done") : false;
   const account = balance && balance.key === apiKey ? balance : null;
   const short =
     account?.credits != null && info?.speechCredits != null && account.credits < info.speechCredits;
@@ -241,6 +251,7 @@ export default function Home() {
           <h1 className="text-3xl font-semibold tracking-tight sm:text-[2.25rem]">Dragon</h1>
           <p className="text-sm text-muted">
             Paste a YouTube or Facebook link — anywhere in the window. Best quality video, thumbnail, and title.
+            Paste a whole list and they all download.
           </p>
         </div>
         <button
@@ -257,16 +268,20 @@ export default function Home() {
       <form
         onSubmit={(e) => {
           e.preventDefault();
-          void lookup(url);
+          const urls = extractUrls(url);
+          if (urls.length > 1) {
+            setUrl("");
+            void enqueueAll(urls);
+          } else void lookup(url);
         }}
         className="flex flex-col gap-3 sm:flex-row"
       >
         <input
           ref={inputRef}
-          type="url"
+          type="text"
           value={url}
           onChange={(e) => setUrl(e.target.value)}
-          placeholder="YouTube or Facebook link"
+          placeholder="YouTube or Facebook link — or paste several"
           required
           autoFocus
           spellCheck={false}
@@ -277,6 +292,10 @@ export default function Home() {
           {fetching ? "Loading" : "Fetch"}
         </button>
       </form>
+
+      {notice && !error && (
+        <p className="rise-in rounded-xl border border-line bg-surface px-4 py-3 text-sm text-muted">{notice}</p>
+      )}
 
       {error && (
         <p role="alert" className="rise-in rounded-xl border border-accent/40 bg-accent/10 px-4 py-3 text-sm text-accent">
@@ -337,7 +356,6 @@ export default function Home() {
               <select
                 value={quality}
                 onChange={(e) => setQuality(e.target.value)}
-                disabled={busy}
                 aria-label="Quality"
                 className="field h-11 sm:w-auto sm:min-w-[11rem]"
               >
@@ -348,13 +366,14 @@ export default function Home() {
                 ))}
               </select>
 
-              {busy ? (
-                <button type="button" onClick={() => dragon().download.cancel()} className="btn-secondary h-11 flex-1">
-                  <XIcon /> Cancel
+              {queued ? (
+                <button type="button" onClick={() => dragon().download.cancel(queued.id)} className="btn-secondary h-11 flex-1">
+                  <XIcon />{" "}
+                  {queued.status === "queued" ? "Queued — cancel" : `${Math.round(queued.percent)}% — cancel`}
                 </button>
               ) : (
                 <button type="button" onClick={startDownload} className="btn-primary flex-1">
-                  <DownloadIcon /> {result?.status === "done" ? "Download again" : "Download video"}
+                  <DownloadIcon /> {savedBefore ? "Download again" : "Download video"}
                 </button>
               )}
 
@@ -439,67 +458,15 @@ export default function Home() {
               </button>
             )}
 
-            {job && (
-              <div className="rise-in space-y-2.5">
-                <div className="h-1.5 overflow-hidden rounded-full bg-background">
-                  <div
-                    className={`h-full rounded-full bg-accent transition-[width] duration-300 ease-out ${
-                      merging ? "bar-indeterminate" : ""
-                    } ${result?.status === "error" ? "bg-accent/40" : ""}`}
-                    style={{ width: `${result?.status === "done" ? 100 : progress?.percent ?? 0}%` }}
-                  />
-                </div>
-
-                <div className="flex min-h-[2.25rem] items-center justify-between gap-3 text-xs text-muted">
-                  {!result && (
-                    <p className="tabular-nums">
-                      {merging
-                        ? "Merging video and audio…"
-                        : [
-                            `${Math.round(progress?.percent ?? 0)}%`,
-                            progress?.speed,
-                            humanEta(progress?.eta ?? null),
-                          ]
-                            .filter(Boolean)
-                            .join("  ·  ")}
-                    </p>
-                  )}
-
-                  {result?.status === "done" && (
-                    <>
-                      <p className="min-w-0 truncate text-foreground/90" title={result.filename ?? ""}>
-                        <CheckIcon className="mr-1.5 inline-block text-success" />
-                        Saved {result.filename} <span className="text-muted">· {humanSize(result.size)}</span>
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => result.filePath && dragon().shell.showItemInFolder(result.filePath)}
-                        className="btn-secondary h-8 shrink-0 px-2.5 text-xs"
-                      >
-                        <FolderIcon /> Show in folder
-                      </button>
-                    </>
-                  )}
-
-                  {result?.status === "cancelled" && <p>Cancelled.</p>}
-                  {result?.status === "error" && (
-                    <p role="alert" className="text-accent">
-                      {result.error ?? "Download failed."}
-                    </p>
-                  )}
-                </div>
-
-                {result?.status === "done" && result.restricted && (
-                  <p className="text-xs leading-relaxed text-warning">
-                    Only a lower-quality stream was reachable. Update yt-dlp in Settings — a stale copy is
-                    almost always the cause.
-                  </p>
-                )}
-              </div>
-            )}
           </div>
         </section>
       )}
+
+      <DownloadList
+        jobs={jobs}
+        onJobs={setJobs}
+        onRetry={(j) => void enqueue([{ url: j.url, quality: j.quality, title: j.title }])}
+      />
 
       {settings && (
         <footer className="mt-auto flex items-center gap-2 text-xs text-muted">

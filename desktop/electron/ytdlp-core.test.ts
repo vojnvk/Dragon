@@ -6,7 +6,11 @@ import {
   explain,
   formatSelector,
   humanSpeed,
+  clampParallel,
+  cooldownMs,
+  extractUrls,
   isGated,
+  isRateLimited,
   isSupportedUrl,
   isYouTubeUrl,
   json3ToLines,
@@ -18,6 +22,7 @@ import {
   siteArgs,
   siteOf,
   speechCredits,
+  startGapMs,
 } from "./ytdlp-core.ts";
 
 describe("isYouTubeUrl", () => {
@@ -102,6 +107,7 @@ describe("parseProgressLine", () => {
       percent: 50,
       speed: "1.0 MB/s",
       eta: 12,
+      title: null,
     });
   });
   it("falls back to the estimate when total is unknown", () => {
@@ -110,6 +116,7 @@ describe("parseProgressLine", () => {
       percent: 12.5,
       speed: null,
       eta: null,
+      title: null,
     });
   });
   it("leaves percent null when nothing is known", () => {
@@ -118,7 +125,14 @@ describe("parseProgressLine", () => {
       percent: null,
       speed: null,
       eta: null,
+      title: null,
     });
+  });
+  it("reads the title, pipes and all", () => {
+    const line = parseProgressLine("PROG|1|2|NA|NA|NA|Song | Live at Wembley");
+    assert.equal(line?.kind === "progress" && line.title, "Song | Live at Wembley");
+    const missing = parseProgressLine("PROG|1|2|NA|NA|NA|NA");
+    assert.equal(missing?.kind === "progress" && missing.title, null);
   });
   it("detects the merge phase", () => {
     assert.deepEqual(parseProgressLine('[Merger] Merging formats into "x.mp4"'), { kind: "merging" });
@@ -295,5 +309,44 @@ describe("languageName", () => {
   });
   it("hands back what it cannot name", () => {
     assert.equal(languageName("live_chat"), "live_chat");
+  });
+});
+
+describe("rate limiting", () => {
+  it("recognises the site asking us to slow down", () => {
+    assert.equal(isRateLimited("HTTP Error 429: Too Many Requests"), true);
+    assert.equal(isRateLimited("Sign in to confirm you’re not a bot"), true);
+    assert.equal(isRateLimited("This content isn't available, try again later."), true);
+    assert.equal(isRateLimited("Video unavailable"), false);
+    assert.equal(isRateLimited("HTTP Error 403: Forbidden"), false);
+  });
+  it("spaces starts 2.5 to 6.5 seconds apart", () => {
+    assert.equal(startGapMs(0), 2_500);
+    assert.equal(startGapMs(1), 6_500);
+  });
+  it("backs off exponentially", () => {
+    assert.equal(cooldownMs(1, 0), 60_000);
+    assert.equal(cooldownMs(2, 0), 120_000);
+    assert.equal(cooldownMs(3, 1), 260_000);
+  });
+  it("keeps the parallel setting in range", () => {
+    assert.equal(clampParallel(4), 4);
+    assert.equal(clampParallel(0), 1);
+    assert.equal(clampParallel(99), 6);
+    assert.equal(clampParallel("3"), 3);
+    assert.equal(clampParallel(undefined), 3);
+  });
+});
+
+describe("extractUrls", () => {
+  it("pulls every supported link out of pasted text", () => {
+    const text = `https://youtu.be/a
+https://vimeo.com/1, https://www.facebook.com/reel/2  https://youtu.be/a
+see https://www.youtube.com/watch?v=b;`;
+    assert.deepEqual(extractUrls(text), [
+      "https://youtu.be/a",
+      "https://www.facebook.com/reel/2",
+      "https://www.youtube.com/watch?v=b",
+    ]);
   });
 });
